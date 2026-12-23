@@ -6,7 +6,8 @@ A lightweight Claude Code skill for syncing persistent coding memories, architec
 
 - **Cross-Machine Continuity:** Seamlessly switch between your laptop, desktop, and remote servers as if working on a single machine.
 - **Zero Dependencies:** Uses only Python 3 standard libraries (`urllib`, `json`, `sqlite3`)—no `pip install` required on client machines.
-- **Auto-Context Injection:** Automatically fetches recent project memories when starting a new Claude Code session via `SessionStart` hooks.
+- **Automatic Sync:** Sends each Claude Code session to the server when it ends, one memory per session.
+- **Gap Check:** Lists sessions on a machine that are not on the server yet.
 - **Project-Scoped & Searchable:** Isolates memories by project folder name while tagging which machine recorded each entry.
 
 ---
@@ -23,32 +24,37 @@ git clone https://github.com/binjuhor/homelab-mem.git ~/.claude/skills/homelab-m
 ```
 
 
-### 2. Configure Credentials & Auto-Load Hook
+### 2. Configure Credentials
 
-Add your central server URL, API token, and the `SessionStart` hook to `~/.claude/settings.json`:
+Add these to `~/.zshrc` (or `~/.bashrc`), then open a new terminal and restart Claude Code:
 
-```json
-{
-  "env": {
-    "CLAUDE_MEM_SERVER": "https://claude-mem.kumix.app",
-    "CLAUDE_MEM_TOKEN": "your_secret_bearer_token"
-  },
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 ~/.claude/skills/homelab-mem/client.py recent"
-          }
-        ]
-      }
-    ]
-  }
-}
+```bash
+export CLAUDE_MEM_SERVER="https://your-server.example.com"
+export CLAUDE_MEM_TOKEN="your_secret_bearer_token"
 ```
 
-*(Note: `client.py` automatically reads `CLAUDE_MEM_SERVER` and `CLAUDE_MEM_TOKEN` from `~/.claude/settings.json`, or from shell environment variables if exported in `~/.zshrc` / `~/.bashrc`.)*
+If you start Claude Code from an IDE or desktop app, put both under `env` in `~/.claude/settings.json` instead.
+
+### 3. Turn On Automatic Sync
+
+```bash
+python3 ~/.claude/skills/homelab-mem/client.py setup
+```
+
+This adds a `SessionEnd` hook to `~/.claude/settings.json` that syncs in the background, and keeps local session
+files for 365 days (`cleanupPeriodDays`) unless you already set a value. The previous settings are saved next to it
+as `settings.json.before-homelab-mem`. The result of the last background sync is in `~/.claude/homelab-mem.log`.
+
+### 4. Send Existing History
+
+```bash
+python3 ~/.claude/skills/homelab-mem/client.py check
+python3 ~/.claude/skills/homelab-mem/client.py sync
+python3 ~/.claude/skills/homelab-mem/client.py import-claude-mem --dry-run   # only if you used claude-mem before
+python3 ~/.claude/skills/homelab-mem/client.py import-claude-mem
+```
+
+All of these are safe to run again: existing memories are recognized and not duplicated. Run `sync` before the import.
 
 ---
 
@@ -70,6 +76,15 @@ Claude Code will automatically invoke this skill based on the instructions in `S
   ```bash
   python3 ~/.claude/skills/homelab-mem/client.py search "nginx"
   ```
+
+* **List sessions missing from the server, then send them:**
+  ```bash
+  python3 ~/.claude/skills/homelab-mem/client.py check
+  python3 ~/.claude/skills/homelab-mem/client.py sync
+  ```
+
+A synced session holds your requests and Claude's final answer, not the full conversation. Recognizable passwords,
+tokens and keys are masked before sending, but masking cannot catch every secret.
 
 ---
 
