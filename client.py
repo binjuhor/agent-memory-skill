@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared Claude Code memory client. Standard library only; works on Python 3.9+."""
+"""Shared memory client for Claude Code and OpenCode. Standard library only; works on Python 3.9+."""
 import argparse
 import glob
 import json
@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 SERVER = os.environ.get("CLAUDE_MEM_SERVER", "").rstrip("/")
 TOKEN = os.environ.get("CLAUDE_MEM_TOKEN", "")
@@ -23,6 +24,7 @@ MACHINE = socket.gethostname()
 CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
 LOG = os.path.join(CLAUDE_DIR, "homelab-mem.log")
+OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode", "opencode.db")
 CLAUDE_MEM_DB = os.path.expanduser("~/.claude-mem/claude-mem.db")
 HOOK_COMMAND = "python3 ~/.claude/skills/homelab-mem/client.py sync --background"
 
@@ -160,13 +162,77 @@ def read_transcripts(recent_days=None):
     return memories
 
 
+def open_read_only(path):
+    db = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def json_text(data):
+    """Return the text field of a stored OpenCode record, or an empty string."""
+    try:
+        text = json.loads(data).get("text")
+    except (ValueError, AttributeError):
+        return ""
+    return text.strip() if isinstance(text, str) else ""
+
+
+def read_opencode_session(db, session):
+    directory = session["directory"]
+    if f"{directory}/".startswith(TEMP_DIRS):
+        return None
+    requests, outcome, last_active = [], "", None
+    for message in db.execute(
+        "SELECT id, type, time_created, data FROM session_message "
+        "WHERE session_id = ? AND type IN ('user', 'assistant') ORDER BY seq", (session["id"],)
+    ):
+        last_active = message["time_created"]
+        if message["type"] == "user":
+            text = json_text(message["data"])
+            if text:
+                requests.append(clean(text))
+        else:
+            parts = db.execute("SELECT data FROM session_part WHERE message_id = ? AND type = 'text' ORDER BY ordinal",
+                               (message["id"],))
+            outcome = "\n".join(filter(None, (json_text(part["data"]) for part in parts))) or outcome
+    if not requests:
+        return None
+    project = os.path.basename(directory.rstrip("/")) or "root"
+    created_at = datetime.fromtimestamp(last_active / 1000, timezone.utc).isoformat()
+    return session_memory(session["id"], project, MACHINE, created_at, requests, clean(outcome))
+
+
+def read_opencode_sessions(recent_days=None):
+    """Read OpenCode v2 sessions. A problem here is reported but never stops Claude Code sessions from syncing."""
+    if not os.path.exists(OPENCODE_DB):
+        return []
+    since = (time.time() - recent_days * 86400) * 1000 if recent_days else 0
+    db = None
+    try:
+        db = open_read_only(OPENCODE_DB)
+        # Sessions with a parent are subagent runs, which the parent session already covers.
+        sessions = db.execute("SELECT id, directory FROM session_v2 WHERE parent_id IS NULL AND time_updated >= ? "
+                              "ORDER BY time_created", (since,)).fetchall()
+        return [memory for memory in (read_opencode_session(db, session) for session in sessions) if memory]
+    except sqlite3.Error as error:
+        print(f"Skipped OpenCode sessions (v2 is required): {error}", file=sys.stderr)
+        return []
+    finally:
+        if db:
+            db.close()
+
+
+def read_sessions(recent_days=None):
+    return read_transcripts(recent_days) + read_opencode_sessions(recent_days)
+
+
 def count_statuses(statuses):
     names = {"saved": "new", "updated": "updated", "unchanged": "already there", "purged": "deleted on the dashboard"}
     return ", ".join(f"{statuses.count(s)} {name}" for s, name in names.items() if s in statuses) or "nothing found"
 
 
 def cmd_check(args):
-    memories = read_transcripts()
+    memories = read_sessions()
     statuses = send(memories, dry_run=True)
     projects = {}
     for memory, status in zip(memories, statuses):
@@ -190,7 +256,7 @@ def cmd_sync(args):
             subprocess.Popen([sys.executable, os.path.abspath(__file__), "sync", "--recent-days", "7"],
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
         return
-    print(f"Sessions on {MACHINE}: {count_statuses(send(read_transcripts(args.recent_days)))}")
+    print(f"Sessions on {MACHINE}: {count_statuses(send(read_sessions(args.recent_days)))}")
 
 
 def iso_minute(value):
@@ -210,8 +276,7 @@ def finished_memories(db, machine):
 def cmd_import(args):
     if not os.path.exists(args.path):
         sys.exit(f"No claude-mem database at {args.path}")
-    db = sqlite3.connect(f"file:{urllib.parse.quote(args.path)}?mode=ro", uri=True)
-    db.row_factory = sqlite3.Row
+    db = open_read_only(args.path)
     finished, newest = [], ""
     for row, kind, content in finished_memories(db, args.machine):
         newest = max(newest, row["created_at"])
@@ -282,7 +347,7 @@ def cmd_search(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Shared Claude Code memory across machines.")
+    parser = argparse.ArgumentParser(description="Shared Claude Code and OpenCode memory across machines.")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("recent", help="show this project's latest memories").set_defaults(run=cmd_recent)
     search = commands.add_parser("search", help="search this project's memories")
