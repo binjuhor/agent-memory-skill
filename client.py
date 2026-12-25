@@ -90,7 +90,7 @@ def send(memories, dry_run=False, only_missing=False):
     return statuses
 
 
-def session_memory(session_id, project, machine, last_active, requests, outcome=""):
+def session_memory(session_id, project, machine, last_active, requests, outcome="", tool=None):
     parts = [shorten(" ".join(requests[0].split()), 120), "", f"Requests ({len(requests)}):"]
     if len(requests) > MAX_REQUESTS:
         parts.append(f"- … {len(requests) - MAX_REQUESTS} earlier requests left out")
@@ -98,7 +98,7 @@ def session_memory(session_id, project, machine, last_active, requests, outcome=
     if outcome:
         parts += ["", "Outcome:", shorten(outcome, MAX_OUTCOME_CHARS)]
     return {
-        "session_id": session_id, "project": project, "machine": machine, "kind": "session",
+        "session_id": session_id, "project": project, "machine": machine, "kind": "session", "tool": tool,
         "created_at": last_active, "content": "\n".join(parts),
     }
 
@@ -151,7 +151,7 @@ def read_transcript(path):
         return None
     session_id = os.path.splitext(os.path.basename(path))[0]
     project = os.path.basename(cwd.rstrip("/")) or "root"
-    return session_memory(session_id, project, MACHINE, last_active, requests, clean(outcome))
+    return session_memory(session_id, project, MACHINE, last_active, requests, clean(outcome), "claude-code")
 
 
 def read_transcripts(recent_days=None):
@@ -206,7 +206,7 @@ def read_opencode_session(db, session):
         return None
     project = os.path.basename(directory.rstrip("/")) or "root"
     created_at = datetime.fromtimestamp(last_active / 1000, timezone.utc).isoformat()
-    return session_memory(session["id"], project, MACHINE, created_at, requests, clean(outcome))
+    return session_memory(session["id"], project, MACHINE, created_at, requests, clean(outcome), "opencode")
 
 
 def read_opencode_sessions(recent_days=None):
@@ -291,7 +291,7 @@ def read_codex_session(path):
     if not cwd or f"{cwd}/".startswith(TEMP_DIRS):
         return None
     project = os.path.basename(cwd.rstrip("/")) or "root"
-    return session_memory(meta["id"], project, MACHINE, last_active, requests, clean(outcome))
+    return session_memory(meta["id"], project, MACHINE, last_active, requests, clean(outcome), "codex")
 
 
 def read_codex_sessions(recent_days=None):
@@ -486,10 +486,24 @@ def cmd_setup(args):
             print(f"{name}: not found on this machine. Run setup again after installing it.")
 
 
+def current_tool():
+    """Name the coding tool running this command, or None in a plain terminal."""
+    # Claude Code comes last: a tool started from its terminal inherits its variable.
+    for variable, tool in (("CODEX_THREAD_ID", "codex"), ("OPENCODE_SESSION_ID", "opencode"), ("CLAUDECODE", "claude-code")):
+        if os.environ.get(variable):
+            return tool
+    return None
+
+
 def cmd_save(args):
     kind, text = (args.words[0], " ".join(args.words[1:])) if len(args.words) > 1 else ("note", args.words[0])
-    request("/memories", {"project": PROJECT, "machine": MACHINE, "kind": kind, "content": text})
+    request("/memories", {"project": PROJECT, "machine": MACHINE, "kind": kind, "tool": current_tool(), "content": text})
     print("Synced to homelab memory.")
+
+
+def source(row):
+    """Say where a memory came from. Servers that are not updated yet send no tool."""
+    return " | ".join(filter(None, (row.get("tool"), row["kind"])))
 
 
 def cmd_recent(args):
@@ -497,13 +511,13 @@ def cmd_recent(args):
     if rows:
         print("=== SHARED HOMELAB MEMORY (RECENT) ===")
         for r in reversed(rows):
-            print(f"[{iso_minute(r['created_at'])} | {r['machine']} | {r['kind']}] {shorten(r['content'], MAX_RECENT_CHARS)}")
+            print(f"[{iso_minute(r['created_at'])} | {r['machine']} | {source(r)}] {shorten(r['content'], MAX_RECENT_CHARS)}")
 
 
 def cmd_search(args):
     query = urllib.parse.urlencode({"project": PROJECT, "q": " ".join(args.words)})
     for r in request(f"/memories/search?{query}"):
-        print(f"[{iso_minute(r['created_at'])} | {r['machine']}] {r['content']}")
+        print(f"[{iso_minute(r['created_at'])} | {r['machine']} | {source(r)}] {r['content']}")
 
 
 def main():

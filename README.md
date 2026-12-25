@@ -8,6 +8,7 @@ A lightweight Claude Code, OpenCode and Codex skill for syncing persistent codin
 - **Zero Dependencies:** Uses only Python 3 standard libraries (`urllib`, `json`, `sqlite3`)—no `pip install` required on client machines.
 - **Automatic Sync:** Sends sessions to the server when they finish, one memory per session.
 - **OpenCode and Codex Support:** Syncs OpenCode v2 and Codex sessions into the same project memory.
+- **Tool Labels:** Shows whether a memory came from `claude-code`, `opencode` or `codex`. All tools still see every memory.
 - **Gap Check:** Lists sessions on a machine that are not on the server yet.
 - **Project-Scoped & Searchable:** Isolates memories by project folder name while tagging which machine recorded each entry.
 
@@ -162,6 +163,8 @@ tokens and keys are masked before sending, but masking cannot catch every secret
 ---
 
 ## Updating
+
+Update the server first. Sessions sent to an older server are stored without a tool label.
 
 To pull the latest changes on any configured machine:
 
