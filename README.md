@@ -16,7 +16,7 @@ A lightweight Claude Code, OpenCode and Codex skill for syncing persistent codin
 
 | | Claude Code | OpenCode v2 | Codex |
 |---|---|---|---|
-| Finds this skill | Yes | Yes | After `setup` |
+| Finds this skill | After `setup` | Yes | Yes |
 | `recent`, `search`, `save` | Yes | Yes | Yes, needs network access |
 | Included in `sync` and `check` | Yes | Yes | Yes |
 | Syncs by itself after `setup` | When a session ends | 30 seconds after the assistant finishes | When a session ends |
@@ -30,12 +30,15 @@ You need Python 3.9 or newer, plus the URL and token of a running memory server.
 
 ### 1. Clone the Skill Repository
 
-Clone this repository directly into your Claude Code skills directory on every machine you use:
+Clone this repository into `~/.agents/skills`, the folder shared by coding agents, on every machine you use:
 
 ```bash
-mkdir -p ~/.claude/skills
-git clone https://github.com/binjuhor/agent-memory-skill.git ~/.claude/skills/agent-memory
+mkdir -p ~/.agents/skills
+git clone https://github.com/binjuhor/agent-memory-skill.git ~/.agents/skills/agent-memory
 ```
+
+Codex and OpenCode read that folder. Claude Code only reads `~/.claude/skills`, so `setup` adds a link there. You can also
+clone it anywhere else: run `setup` from that folder, and it links both places to it.
 
 
 ### 2. Configure Credentials
@@ -52,7 +55,7 @@ Terminals that are already open do not have these yet. Load them and check the c
 
 ```bash
 source ~/.zshrc
-python3 ~/.claude/skills/agent-memory/client.py check
+python3 ~/.agents/skills/agent-memory/client.py check
 ```
 
 If you start Claude Code from an IDE or desktop app, put both under `env` in `~/.claude/settings.json` instead.
@@ -60,16 +63,16 @@ If you start Claude Code from an IDE or desktop app, put both under `env` in `~/
 ### 3. Turn On Automatic Sync
 
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py setup
+python3 ~/.agents/skills/agent-memory/client.py setup
 ```
 
 This sets up every supported tool it finds. Run it again after installing another one; it never adds anything twice.
 
 | Tool | What `setup` changes |
 |---|---|
-| Claude Code | Adds a `SessionEnd` hook to `~/.claude/settings.json`, and keeps local session files for 365 days (`cleanupPeriodDays`) unless you already set a value |
+| Claude Code | Links this skill into `~/.claude/skills`, adds a `SessionEnd` hook to `~/.claude/settings.json`, and keeps local session files for 365 days (`cleanupPeriodDays`) unless you already set a value |
 | OpenCode | Links the sync plugin into `~/.config/opencode/plugins`, and adds a memory rule to `~/.config/opencode/AGENTS.md` |
-| Codex | Links this skill into `~/.agents/skills`, adds a `SessionEnd` hook to `~/.codex/hooks.json`, and adds a memory rule to `~/.codex/AGENTS.md` |
+| Codex | Adds a `SessionEnd` hook to `~/.codex/hooks.json`, and adds a memory rule to `~/.codex/AGENTS.md` |
 
 Before changing an existing hook file, it saves a copy next to it ending in `.before-agent-memory`. In `AGENTS.md` it only
 touches the text between the `agent-memory` markers. The result of the last background sync is in
@@ -81,16 +84,16 @@ Automatic sync only covers recent sessions, so send the older ones once on each 
 OpenCode v2 and Codex:
 
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py check   # list what is missing
-python3 ~/.claude/skills/agent-memory/client.py sync
+python3 ~/.agents/skills/agent-memory/client.py check   # list what is missing
+python3 ~/.agents/skills/agent-memory/client.py sync
 ```
 
 If you used [claude-mem](https://github.com/thedotmack/claude-mem), import its database (`~/.claude-mem/claude-mem.db`)
 after that. You can then uninstall the claude-mem plugin, because this skill replaces it:
 
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run
-python3 ~/.claude/skills/agent-memory/client.py import-claude-mem
+python3 ~/.agents/skills/agent-memory/client.py import-claude-mem --dry-run
+python3 ~/.agents/skills/agent-memory/client.py import-claude-mem
 ```
 
 `sync` is safe to run again. So is the import, **unless you have merged projects in the dashboard**: importing the same
@@ -99,7 +102,7 @@ permanently deleted, but not those in the trash.
 
 ### 5. OpenCode
 
-OpenCode loads skills from `~/.claude/skills`, and `sync` reads its sessions from `~/.local/share/opencode/opencode.db`
+OpenCode loads skills from `~/.agents/skills`, and `sync` reads its sessions from `~/.local/share/opencode/opencode.db`
 (or under `$XDG_DATA_HOME`). The database is only read, never changed.
 
 OpenCode runs a background server that keeps the environment it started with. After setting the credentials, restart
@@ -136,23 +139,23 @@ Your assistant uses this skill based on the instructions in `SKILL.md` and the `
 
 * **Fetch recent memories for the current project:**
   ```bash
-  python3 ~/.claude/skills/agent-memory/client.py recent
+  python3 ~/.agents/skills/agent-memory/client.py recent
   ```
 
 * **Save a note or session handoff:**
   ```bash
-  python3 ~/.claude/skills/agent-memory/client.py save handoff "Completed JWT auth; next step is adding unit tests"
+  python3 ~/.agents/skills/agent-memory/client.py save handoff "Completed JWT auth; next step is adding unit tests"
   ```
 
 * **Search past memories by keyword:**
   ```bash
-  python3 ~/.claude/skills/agent-memory/client.py search "nginx"
+  python3 ~/.agents/skills/agent-memory/client.py search "nginx"
   ```
 
 * **List sessions missing from the server, then send them:**
   ```bash
-  python3 ~/.claude/skills/agent-memory/client.py check
-  python3 ~/.claude/skills/agent-memory/client.py sync
+  python3 ~/.agents/skills/agent-memory/client.py check
+  python3 ~/.agents/skills/agent-memory/client.py sync
   ```
 
 A synced session holds your requests and the assistant's final answer, not the full conversation. Recognizable passwords,
@@ -180,9 +183,21 @@ Update the server first. Sessions sent to an older server are stored without a t
 To pull the latest changes on any configured machine:
 
 ```bash
+git -C ~/.agents/skills/agent-memory pull
+python3 ~/.agents/skills/agent-memory/client.py setup
+```
+
+### Moving from ~/.claude/skills
+
+If a machine has the skill in `~/.claude/skills/agent-memory`, leave the folder there. Run this once, and `setup` links the new
+path to it:
+
+```bash
 git -C ~/.claude/skills/agent-memory pull
 python3 ~/.claude/skills/agent-memory/client.py setup
 ```
+
+Then restart your coding tools, and in Codex run `/hooks` to trust the changed hook.
 
 ### Moving from homelab-mem
 
@@ -190,9 +205,10 @@ This skill used to be called `homelab-mem`. Move it once on each machine that st
 
 ```bash
 git -C ~/.claude/skills/homelab-mem pull
-mv ~/.claude/skills/homelab-mem ~/.claude/skills/agent-memory
-git -C ~/.claude/skills/agent-memory remote set-url origin git@github.com:binjuhor/agent-memory-skill.git
-python3 ~/.claude/skills/agent-memory/client.py setup
+mkdir -p ~/.agents/skills
+mv ~/.claude/skills/homelab-mem ~/.agents/skills/agent-memory
+git -C ~/.agents/skills/agent-memory remote set-url origin git@github.com:binjuhor/agent-memory-skill.git
+python3 ~/.agents/skills/agent-memory/client.py setup
 ```
 
 `setup` replaces the old hooks, links and memory rules. Restart your coding tools afterwards, and in Codex run `/hooks`

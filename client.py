@@ -27,9 +27,11 @@ LOG = os.path.join(CLAUDE_DIR, "agent-memory.log")
 OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode", "opencode.db")
 OPENCODE_CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode")
 CODEX_DIR = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
-SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_DIR = os.path.dirname(os.path.realpath(__file__))
 CLAUDE_MEM_DB = os.path.expanduser("~/.claude-mem/claude-mem.db")
-HOOK_COMMAND = "python3 ~/.claude/skills/agent-memory/client.py sync --background"
+HOOK_COMMAND = "python3 ~/.agents/skills/agent-memory/client.py sync --background"
+# Commands that earlier versions of setup installed. setup replaces them with the one above.
+OLD_HOOK_COMMANDS = tuple(f"python3 ~/.claude/skills/{name}/client.py sync --background" for name in ("agent-memory", "homelab-mem"))
 
 RULE_START = "<!-- agent-memory:start -->"
 RULE_END = "<!-- agent-memory:end -->"
@@ -418,7 +420,7 @@ def add_session_end_hook(path, defaults=None, **options):
     before = json.dumps(settings)
     groups = settings.setdefault("hooks", {}).setdefault("SessionEnd", [])
     for hook in (h for g in groups for h in g.get("hooks", [])):
-        if hook.get("command") == HOOK_COMMAND.replace("agent-memory", OLD_NAME):
+        if hook.get("command") in OLD_HOOK_COMMANDS:
             hook["command"] = HOOK_COMMAND
     if not any(h.get("command") == HOOK_COMMAND for g in groups for h in g.get("hooks", [])):
         groups.append({"hooks": [{"type": "command", "command": HOOK_COMMAND, **options}]})
@@ -485,14 +487,17 @@ def setup_opencode():
 
 
 def setup_codex():
-    remove_old_link(os.path.expanduser(f"~/.agents/skills/{OLD_NAME}"))
-    link(SKILL_DIR, os.path.expanduser("~/.agents/skills/agent-memory"))
     add_session_end_hook(os.path.join(CODEX_DIR, "hooks.json"), timeout=3)
     add_rule(os.path.join(CODEX_DIR, "AGENTS.md"))
     print("Codex: sessions sync when they end. Open Codex and run /hooks once to trust the new hook.")
 
 
 def cmd_setup(args):
+    # Hooks and rules use the ~/.agents path, which Codex and OpenCode read. Claude Code only reads its own folder.
+    remove_old_link(os.path.expanduser(f"~/.agents/skills/{OLD_NAME}"))
+    if not link(SKILL_DIR, os.path.expanduser("~/.agents/skills/agent-memory")):
+        sys.exit("[agent-memory] Setup stopped: move that file or folder, then run setup again.")
+    link(SKILL_DIR, os.path.join(CLAUDE_DIR, "skills", "agent-memory"))
     settings = add_session_end_hook(SETTINGS, defaults={"cleanupPeriodDays": 365})
     print(f"Claude Code: sessions sync when they end. Session files are kept for {settings['cleanupPeriodDays']} days.")
     for name, folder, install in (("opencode", OPENCODE_CONFIG, setup_opencode), ("codex", CODEX_DIR, setup_codex)):
