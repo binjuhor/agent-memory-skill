@@ -186,3 +186,7 @@ python3 ~/.claude/skills/agent-memory/client.py setup
 
 `setup` replaces the old hooks, links and memory rules. Restart your coding tools afterwards, and in Codex run `/hooks`
 to trust the new hook. For OpenCode, run `opencode service restart`. The server address, token and memories stay the same.
+
+## Contact
+
+Binjuhor - [hi@binjuhor.com](mailto:hi@binjuhor.com)
