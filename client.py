@@ -23,16 +23,18 @@ MACHINE = socket.gethostname()
 
 CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
-LOG = os.path.join(CLAUDE_DIR, "homelab-mem.log")
+LOG = os.path.join(CLAUDE_DIR, "agent-memory.log")
 OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode", "opencode.db")
 OPENCODE_CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode")
 CODEX_DIR = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
 SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
 CLAUDE_MEM_DB = os.path.expanduser("~/.claude-mem/claude-mem.db")
-HOOK_COMMAND = "python3 ~/.claude/skills/homelab-mem/client.py sync --background"
+HOOK_COMMAND = "python3 ~/.claude/skills/agent-memory/client.py sync --background"
 
-RULE_START = "<!-- homelab-mem:start -->"
-RULE_END = "<!-- homelab-mem:end -->"
+RULE_START = "<!-- agent-memory:start -->"
+RULE_END = "<!-- agent-memory:end -->"
+# The name this skill had before. setup replaces what it installed under that name.
+OLD_NAME = "homelab-mem"
 CODEX_REQUEST_MARK = "## My request for Codex:"
 
 BATCH_SIZE = 100
@@ -415,13 +417,16 @@ def add_session_end_hook(path, defaults=None, **options):
             settings = json.load(handle)
     before = json.dumps(settings)
     groups = settings.setdefault("hooks", {}).setdefault("SessionEnd", [])
+    for hook in (h for g in groups for h in g.get("hooks", [])):
+        if hook.get("command") == HOOK_COMMAND.replace("agent-memory", OLD_NAME):
+            hook["command"] = HOOK_COMMAND
     if not any(h.get("command") == HOOK_COMMAND for g in groups for h in g.get("hooks", [])):
         groups.append({"hooks": [{"type": "command", "command": HOOK_COMMAND, **options}]})
     for key, value in (defaults or {}).items():
         settings.setdefault(key, value)
     if json.dumps(settings) != before:
         if os.path.exists(path):
-            shutil.copy2(path, path + ".before-homelab-mem")
+            shutil.copy2(path, path + ".before-agent-memory")
         replace_file(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
     return settings
 
@@ -434,9 +439,12 @@ def add_rule(path):
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-    start, end = text.find(RULE_START), text.find(RULE_END)
+    current = text
+    for marker in (RULE_START, RULE_END):
+        current = current.replace(marker.replace("agent-memory", OLD_NAME), marker)
+    start, end = current.find(RULE_START), current.find(RULE_END)
     if start != -1 and end > start:
-        updated = text[:start] + rule + text[end + len(RULE_END):]
+        updated = current[:start] + rule + current[end + len(RULE_END):]
     else:
         updated = (text.rstrip() + "\n\n" if text.strip() else "") + rule + "\n"
     if updated != text:
@@ -457,8 +465,15 @@ def link(target, path):
     return True
 
 
+def remove_old_link(path):
+    """Remove a link made under the skill's old name. Real files and links to other places are left alone."""
+    if os.path.islink(path) and OLD_NAME in os.readlink(path).split(os.sep):
+        os.remove(path)
+
+
 def setup_opencode():
-    if link(os.path.join(SKILL_DIR, "opencode-plugin.js"), os.path.join(OPENCODE_CONFIG, "plugins", "homelab-mem.js")):
+    remove_old_link(os.path.join(OPENCODE_CONFIG, "plugins", f"{OLD_NAME}.js"))
+    if link(os.path.join(SKILL_DIR, "opencode-plugin.js"), os.path.join(OPENCODE_CONFIG, "plugins", "agent-memory.js")):
         print("OpenCode: sessions sync about 30 seconds after the assistant finishes.")
     rules, claude_rules = os.path.join(OPENCODE_CONFIG, "AGENTS.md"), os.path.expanduser("~/.claude/CLAUDE.md")
     if not os.path.exists(rules) and os.path.exists(claude_rules):
@@ -470,7 +485,8 @@ def setup_opencode():
 
 
 def setup_codex():
-    link(SKILL_DIR, os.path.expanduser("~/.agents/skills/homelab-mem"))
+    remove_old_link(os.path.expanduser(f"~/.agents/skills/{OLD_NAME}"))
+    link(SKILL_DIR, os.path.expanduser("~/.agents/skills/agent-memory"))
     add_session_end_hook(os.path.join(CODEX_DIR, "hooks.json"), timeout=3)
     add_rule(os.path.join(CODEX_DIR, "AGENTS.md"))
     print("Codex: sessions sync when they end. Open Codex and run /hooks once to trust the new hook.")
@@ -498,7 +514,7 @@ def current_tool():
 def cmd_save(args):
     kind, text = (args.words[0], " ".join(args.words[1:])) if len(args.words) > 1 else ("note", args.words[0])
     request("/memories", {"project": PROJECT, "machine": MACHINE, "kind": kind, "tool": current_tool(), "content": text})
-    print("Synced to homelab memory.")
+    print("Synced to shared memory.")
 
 
 def source(row):
@@ -509,7 +525,7 @@ def source(row):
 def cmd_recent(args):
     rows = request(f"/memories/recent?project={urllib.parse.quote(PROJECT)}&limit=8")
     if rows:
-        print("=== SHARED HOMELAB MEMORY (RECENT) ===")
+        print("=== SHARED MEMORY (RECENT) ===")
         for r in reversed(rows):
             print(f"[{iso_minute(r['created_at'])} | {r['machine']} | {source(r)}] {shorten(r['content'], MAX_RECENT_CHARS)}")
 
@@ -544,14 +560,14 @@ def main():
     args = parser.parse_args(sys.argv[1:] or ["recent"])
 
     if not SERVER or not TOKEN:
-        sys.exit("[homelab-mem] Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN, then restart your coding tool.")
+        sys.exit("[agent-memory] Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN, then restart your coding tool.")
     try:
         args.run(args)
     except urllib.error.HTTPError as error:
         hint = " Check CLAUDE_MEM_TOKEN." if error.code == 401 else " Update the server." if error.code in (404, 405) else ""
-        sys.exit(f"[homelab-mem] Server answered {error.code}.{hint}")
+        sys.exit(f"[agent-memory] Server answered {error.code}.{hint}")
     except (OSError, ValueError, sqlite3.Error) as error:
-        sys.exit(f"[homelab-mem] {error}")
+        sys.exit(f"[agent-memory] {error}")
 
 
 if __name__ == "__main__":

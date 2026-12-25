@@ -4,7 +4,7 @@ import { spawn } from "node:child_process"
 import { homedir } from "node:os"
 import { join } from "node:path"
 
-const CLIENT = join(homedir(), ".claude", "skills", "homelab-mem", "client.py")
+const CLIENT = join(homedir(), ".claude", "skills", "agent-memory", "client.py")
 const QUIET_MS = 30_000
 const RECONNECT_MS = 5_000
 // OpenCode also lists "session.idle", but 2.6.7 does not send it.
@@ -17,7 +17,7 @@ function sync() {
 }
 
 export default {
-  id: "homelab-mem",
+  id: "agent-memory",
   setup(ctx) {
     const stop = new AbortController()
     let timer

@@ -1,4 +1,4 @@
-# homelab-mem
+# agent-memory
 
 A lightweight Claude Code, OpenCode and Codex skill for syncing persistent coding memories, architectural decisions, and session handoffs across multiple machines using a self-hosted central database.
 
@@ -34,7 +34,7 @@ Clone this repository directly into your Claude Code skills directory on every m
 
 ```bash
 mkdir -p ~/.claude/skills
-git clone https://github.com/binjuhor/homelab-mem.git ~/.claude/skills/homelab-mem
+git clone https://github.com/binjuhor/agent-memory-skill.git ~/.claude/skills/agent-memory
 ```
 
 
@@ -52,7 +52,7 @@ Terminals that are already open do not have these yet. Load them and check the c
 
 ```bash
 source ~/.zshrc
-python3 ~/.claude/skills/homelab-mem/client.py check
+python3 ~/.claude/skills/agent-memory/client.py check
 ```
 
 If you start Claude Code from an IDE or desktop app, put both under `env` in `~/.claude/settings.json` instead.
@@ -60,7 +60,7 @@ If you start Claude Code from an IDE or desktop app, put both under `env` in `~/
 ### 3. Turn On Automatic Sync
 
 ```bash
-python3 ~/.claude/skills/homelab-mem/client.py setup
+python3 ~/.claude/skills/agent-memory/client.py setup
 ```
 
 This sets up every supported tool it finds. Run it again after installing another one; it never adds anything twice.
@@ -71,17 +71,17 @@ This sets up every supported tool it finds. Run it again after installing anothe
 | OpenCode | Links the sync plugin into `~/.config/opencode/plugins`, and adds a memory rule to `~/.config/opencode/AGENTS.md` |
 | Codex | Links this skill into `~/.agents/skills`, adds a `SessionEnd` hook to `~/.codex/hooks.json`, and adds a memory rule to `~/.codex/AGENTS.md` |
 
-Before changing an existing hook file, it saves a copy next to it ending in `.before-homelab-mem`. In `AGENTS.md` it only
-touches the text between the `homelab-mem` markers. The result of the last background sync is in
-`~/.claude/homelab-mem.log`.
+Before changing an existing hook file, it saves a copy next to it ending in `.before-agent-memory`. In `AGENTS.md` it only
+touches the text between the `agent-memory` markers. The result of the last background sync is in
+`~/.claude/agent-memory.log`.
 
 ### 4. Send Existing History
 
 ```bash
-python3 ~/.claude/skills/homelab-mem/client.py check
-python3 ~/.claude/skills/homelab-mem/client.py sync
-python3 ~/.claude/skills/homelab-mem/client.py import-claude-mem --dry-run   # only if you used claude-mem before
-python3 ~/.claude/skills/homelab-mem/client.py import-claude-mem
+python3 ~/.claude/skills/agent-memory/client.py check
+python3 ~/.claude/skills/agent-memory/client.py sync
+python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run   # only if you used claude-mem before
+python3 ~/.claude/skills/agent-memory/client.py import-claude-mem
 ```
 
 All of these are safe to run again: existing memories are recognized and not duplicated. Run `sync` before the import.
@@ -125,23 +125,23 @@ Your assistant uses this skill based on the instructions in `SKILL.md` and the `
 
 * **Fetch recent memories for the current project:**
   ```bash
-  python3 ~/.claude/skills/homelab-mem/client.py recent
+  python3 ~/.claude/skills/agent-memory/client.py recent
   ```
 
 * **Save a note or session handoff:**
   ```bash
-  python3 ~/.claude/skills/homelab-mem/client.py save handoff "Completed JWT auth; next step is adding unit tests"
+  python3 ~/.claude/skills/agent-memory/client.py save handoff "Completed JWT auth; next step is adding unit tests"
   ```
 
 * **Search past memories by keyword:**
   ```bash
-  python3 ~/.claude/skills/homelab-mem/client.py search "nginx"
+  python3 ~/.claude/skills/agent-memory/client.py search "nginx"
   ```
 
 * **List sessions missing from the server, then send them:**
   ```bash
-  python3 ~/.claude/skills/homelab-mem/client.py check
-  python3 ~/.claude/skills/homelab-mem/client.py sync
+  python3 ~/.claude/skills/agent-memory/client.py check
+  python3 ~/.claude/skills/agent-memory/client.py sync
   ```
 
 A synced session holds your requests and the assistant's final answer, not the full conversation. Recognizable passwords,
@@ -158,7 +158,7 @@ tokens and keys are masked before sending, but masking cannot catch every secret
 | `Skipped OpenCode sessions` | The OpenCode database could not be read, or it is from v1. Claude Code sessions are still synced. |
 | `Skipped …: another file is already there` | `setup` found your own file where it wanted to add a link. Move that file and run `setup` again. |
 | Codex sessions do not sync by themselves | Run `/hooks` in Codex and trust the hook. |
-| Sessions do not show up | Read `~/.claude/homelab-mem.log`, then run `client.py check`. |
+| Sessions do not show up | Read `~/.claude/agent-memory.log`, then run `client.py check`. |
 
 ---
 
@@ -169,7 +169,20 @@ Update the server first. Sessions sent to an older server are stored without a t
 To pull the latest changes on any configured machine:
 
 ```bash
-git -C ~/.claude/skills/homelab-mem pull
-python3 ~/.claude/skills/homelab-mem/client.py setup
+git -C ~/.claude/skills/agent-memory pull
+python3 ~/.claude/skills/agent-memory/client.py setup
 ```
 
+### Moving from homelab-mem
+
+This skill used to be called `homelab-mem`. Move it once on each machine that still has the old folder:
+
+```bash
+git -C ~/.claude/skills/homelab-mem pull
+mv ~/.claude/skills/homelab-mem ~/.claude/skills/agent-memory
+git -C ~/.claude/skills/agent-memory remote set-url origin git@github.com:binjuhor/agent-memory-skill.git
+python3 ~/.claude/skills/agent-memory/client.py setup
+```
+
+`setup` replaces the old hooks, links and memory rules. Restart your coding tools afterwards, and in Codex run `/hooks`
+to trust the new hook. For OpenCode, run `opencode service restart`. The server address, token and memories stay the same.
