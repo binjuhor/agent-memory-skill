@@ -1,24 +1,25 @@
 # homelab-mem
 
-A lightweight Claude Code and OpenCode skill for syncing persistent coding memories, architectural decisions, and session handoffs across multiple machines using a self-hosted central database.
+A lightweight Claude Code, OpenCode and Codex skill for syncing persistent coding memories, architectural decisions, and session handoffs across multiple machines using a self-hosted central database.
 
 ## Features
 
 - **Cross-Machine Continuity:** Seamlessly switch between your laptop, desktop, and remote servers as if working on a single machine.
 - **Zero Dependencies:** Uses only Python 3 standard libraries (`urllib`, `json`, `sqlite3`)—no `pip install` required on client machines.
-- **Automatic Sync:** Sends sessions to the server when a Claude Code session ends, one memory per session.
-- **OpenCode Support:** Syncs OpenCode v2 sessions into the same project memory.
+- **Automatic Sync:** Sends sessions to the server when they finish, one memory per session.
+- **OpenCode and Codex Support:** Syncs OpenCode v2 and Codex sessions into the same project memory.
 - **Gap Check:** Lists sessions on a machine that are not on the server yet.
 - **Project-Scoped & Searchable:** Isolates memories by project folder name while tagging which machine recorded each entry.
 
 ---
 
-| | Claude Code | OpenCode v2 |
-|---|---|---|
-| Finds this skill in `~/.claude/skills` | Yes | Yes |
-| `recent`, `search`, `save` | Yes | Yes |
-| Included in `sync` and `check` | Yes | Yes |
-| Starts a sync by itself | Yes, when a session ends | No, see [OpenCode](#5-opencode) |
+| | Claude Code | OpenCode v2 | Codex |
+|---|---|---|---|
+| Finds this skill | Yes | Yes | After `setup` |
+| `recent`, `search`, `save` | Yes | Yes | Yes, needs network access |
+| Included in `sync` and `check` | Yes | Yes | Yes |
+| Syncs by itself after `setup` | When a session ends | 30 seconds after the assistant finishes | When a session ends |
+| Told to use memory by `setup` | No, uses `SKILL.md` | Yes, in `AGENTS.md` | Yes, in `AGENTS.md` |
 
 ---
 
@@ -61,9 +62,17 @@ If you start Claude Code from an IDE or desktop app, put both under `env` in `~/
 python3 ~/.claude/skills/homelab-mem/client.py setup
 ```
 
-This adds a `SessionEnd` hook to `~/.claude/settings.json` that syncs in the background, and keeps local session
-files for 365 days (`cleanupPeriodDays`) unless you already set a value. The previous settings are saved next to it
-as `settings.json.before-homelab-mem`. The result of the last background sync is in `~/.claude/homelab-mem.log`.
+This sets up every supported tool it finds. Run it again after installing another one; it never adds anything twice.
+
+| Tool | What `setup` changes |
+|---|---|
+| Claude Code | Adds a `SessionEnd` hook to `~/.claude/settings.json`, and keeps local session files for 365 days (`cleanupPeriodDays`) unless you already set a value |
+| OpenCode | Links the sync plugin into `~/.config/opencode/plugins`, and adds a memory rule to `~/.config/opencode/AGENTS.md` |
+| Codex | Links this skill into `~/.agents/skills`, adds a `SessionEnd` hook to `~/.codex/hooks.json`, and adds a memory rule to `~/.codex/AGENTS.md` |
+
+Before changing an existing hook file, it saves a copy next to it ending in `.before-homelab-mem`. In `AGENTS.md` it only
+touches the text between the `homelab-mem` markers. The result of the last background sync is in
+`~/.claude/homelab-mem.log`.
 
 ### 4. Send Existing History
 
@@ -78,8 +87,8 @@ All of these are safe to run again: existing memories are recognized and not dup
 
 ### 5. OpenCode
 
-There is nothing extra to install: OpenCode loads skills from `~/.claude/skills`, and `sync` reads its sessions from
-`~/.local/share/opencode/opencode.db` (or under `$XDG_DATA_HOME`). The database is only read, never changed.
+OpenCode loads skills from `~/.claude/skills`, and `sync` reads its sessions from `~/.local/share/opencode/opencode.db`
+(or under `$XDG_DATA_HOME`). The database is only read, never changed.
 
 OpenCode runs a background server that keeps the environment it started with. After setting the credentials, restart
 it from a terminal that has them. This interrupts any OpenCode session that is running:
@@ -88,19 +97,30 @@ it from a terminal that has them. This interrupts any OpenCode session that is r
 opencode service restart
 ```
 
-OpenCode sessions are sent whenever `sync` runs:
-
-- **You also use Claude Code on this machine:** step 3 is enough. Each time a Claude Code session ends, OpenCode
-  sessions from the last 7 days are sent too.
-- **You only use OpenCode:** skip step 3 and run `client.py sync` when you finish working.
+If you have a `~/.claude/CLAUDE.md` but no `~/.config/opencode/AGENTS.md`, `setup` does not add the memory rule, because
+a new `AGENTS.md` would stop OpenCode from reading your `CLAUDE.md`. Copy the text of `agents-rule.md` into it instead.
 
 Subagent sessions and sessions in temporary folders are left out. OpenCode v1 sessions are not supported.
+
+### 6. Codex
+
+1. After `setup`, open Codex and run `/hooks` to trust the new hook. Codex skips it until you do.
+2. Codex blocks network access for commands in its default sandbox, so it may ask for approval to run `recent`, `search`
+   or `save`. To allow network access for **all** sandboxed commands, add this to `~/.codex/config.toml`:
+
+   ```toml
+   [sandbox_workspace_write]
+   network_access = true
+   ```
+
+`sync` reads sessions from `~/.codex/sessions` and `~/.codex/archived_sessions` (or under `$CODEX_HOME`). Subagent sessions
+and sessions in temporary folders are left out. Codex compresses old session files; reading those needs the `zstd` command.
 
 ---
 
 ## Usage
 
-Claude Code will automatically invoke this skill based on the instructions in `SKILL.md`. You can also run the CLI manually inside any project directory:
+Your assistant uses this skill based on the instructions in `SKILL.md` and the `AGENTS.md` rule. You can also run the CLI manually inside any project directory:
 
 * **Fetch recent memories for the current project:**
   ```bash
@@ -117,7 +137,7 @@ Claude Code will automatically invoke this skill based on the instructions in `S
   python3 ~/.claude/skills/homelab-mem/client.py search "nginx"
   ```
 
-* **List Claude Code and OpenCode sessions missing from the server, then send them:**
+* **List sessions missing from the server, then send them:**
   ```bash
   python3 ~/.claude/skills/homelab-mem/client.py check
   python3 ~/.claude/skills/homelab-mem/client.py sync
@@ -132,9 +152,11 @@ tokens and keys are masked before sending, but masking cannot catch every secret
 
 | Problem | Fix |
 |---|---|
-| `Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN` | The terminal was opened before the variables were added. Exit, run `source ~/.zshrc`, and start Claude Code again. For OpenCode, also run `opencode service restart`. |
+| `Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN` | The terminal was opened before the variables were added. Exit, run `source ~/.zshrc`, and start your coding tool again. For OpenCode, also run `opencode service restart`. |
 | `Server answered 401` | `CLAUDE_MEM_TOKEN` does not match the server's token. |
 | `Skipped OpenCode sessions` | The OpenCode database could not be read, or it is from v1. Claude Code sessions are still synced. |
+| `Skipped …: another file is already there` | `setup` found your own file where it wanted to add a link. Move that file and run `setup` again. |
+| Codex sessions do not sync by themselves | Run `/hooks` in Codex and trust the hook. |
 | Sessions do not show up | Read `~/.claude/homelab-mem.log`, then run `client.py check`. |
 
 ---
@@ -145,5 +167,6 @@ To pull the latest changes on any configured machine:
 
 ```bash
 git -C ~/.claude/skills/homelab-mem pull
+python3 ~/.claude/skills/homelab-mem/client.py setup
 ```
 

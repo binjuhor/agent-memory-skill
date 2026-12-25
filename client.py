@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shared memory client for Claude Code and OpenCode. Standard library only; works on Python 3.9+."""
+"""Shared memory client for Claude Code, OpenCode and Codex. Standard library only; works on Python 3.9+."""
 import argparse
 import glob
 import json
@@ -25,8 +25,15 @@ CLAUDE_DIR = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claud
 SETTINGS = os.path.join(CLAUDE_DIR, "settings.json")
 LOG = os.path.join(CLAUDE_DIR, "homelab-mem.log")
 OPENCODE_DB = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "opencode", "opencode.db")
+OPENCODE_CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "opencode")
+CODEX_DIR = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+SKILL_DIR = os.path.dirname(os.path.abspath(__file__))
 CLAUDE_MEM_DB = os.path.expanduser("~/.claude-mem/claude-mem.db")
 HOOK_COMMAND = "python3 ~/.claude/skills/homelab-mem/client.py sync --background"
+
+RULE_START = "<!-- homelab-mem:start -->"
+RULE_END = "<!-- homelab-mem:end -->"
+CODEX_REQUEST_MARK = "## My request for Codex:"
 
 BATCH_SIZE = 100
 MAX_REQUESTS = 40
@@ -222,8 +229,91 @@ def read_opencode_sessions(recent_days=None):
             db.close()
 
 
+def codex_lines(path):
+    if not path.endswith(".zst"):
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            yield from handle
+        return
+    # Codex compresses old session files, and Python before 3.14 cannot read them by itself.
+    result = subprocess.run(["zstd", "-dcq", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise OSError("zstd could not decompress it")
+    yield from result.stdout.decode("utf-8", "replace").splitlines()
+
+
+def codex_message(payload):
+    """Return (role, text) for a stored Codex message, or (None, "") for anything else."""
+    kind = payload.get("type")
+    if kind in ("user_message", "agent_message"):
+        role, text = kind.split("_")[0], payload.get("message")
+    elif kind == "item_completed" and isinstance(payload.get("item"), dict):
+        # Newer Codex versions store messages as completed items instead.
+        item = payload["item"]
+        role = {"UserMessage": "user", "AgentMessage": "agent"}.get(item.get("type"))
+        text = "\n".join(part.get("text") or "" for part in item.get("content") or [] if isinstance(part, dict)) if role else ""
+    else:
+        return None, ""
+    text = text if isinstance(text, str) else ""
+    if role == "user":
+        text = text.split(CODEX_REQUEST_MARK, 1)[-1]  # IDE extensions put editor context before the request.
+    return role, text.strip()
+
+
+def read_codex_session(path):
+    meta = last_active = None
+    requests, outcome = [], ""
+    for line in codex_lines(path):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # A session still being written can end in half a line.
+        payload = entry.get("payload") if isinstance(entry, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        if entry.get("type") == "session_meta" and meta is None:
+            meta = payload
+            source = meta.get("source")
+            # Subagent and internal runs are covered by the session that started them.
+            if meta.get("parent_thread_id") or isinstance(source, dict) and ("subagent" in source or "internal" in source):
+                return None
+        elif entry.get("type") == "event_msg":
+            role, text = codex_message(payload)
+            if not text:
+                continue
+            if role == "user":
+                requests.append(clean(text))
+            else:
+                outcome = text
+            last_active = entry.get("timestamp") or last_active
+    if not meta or not meta.get("id") or not requests or not last_active:
+        return None
+    cwd = meta.get("cwd") or ""
+    if not cwd or f"{cwd}/".startswith(TEMP_DIRS):
+        return None
+    project = os.path.basename(cwd.rstrip("/")) or "root"
+    return session_memory(meta["id"], project, MACHINE, last_active, requests, clean(outcome))
+
+
+def read_codex_sessions(recent_days=None):
+    memories = {}
+    for folder in ("archived_sessions", "sessions"):
+        for path in glob.glob(os.path.join(glob.escape(CODEX_DIR), folder, "**", "rollout-*.jsonl*"), recursive=True):
+            if not path.endswith((".jsonl", ".jsonl.zst")):
+                continue
+            try:
+                if recent_days and time.time() - os.path.getmtime(path) > recent_days * 86400:
+                    continue
+                memory = read_codex_session(path)
+            except OSError as error:
+                print(f"Skipped {path}: {error}", file=sys.stderr)
+                continue
+            if memory:
+                memories[memory["session_id"]] = memory
+    return list(memories.values())
+
+
 def read_sessions(recent_days=None):
-    return read_transcripts(recent_days) + read_opencode_sessions(recent_days)
+    return read_transcripts(recent_days) + read_opencode_sessions(recent_days) + read_codex_sessions(recent_days)
 
 
 def count_statuses(statuses):
@@ -305,25 +395,95 @@ def cmd_import(args):
         print("Dry run: nothing was saved.")
 
 
-def cmd_setup(args):
+def replace_file(path, text):
+    """Write a file in one step, keeping its permissions and any symlink that points to it."""
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    partial = path + ".partial"
+    with open(partial, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    if os.path.exists(path):
+        shutil.copymode(path, partial)
+    os.replace(partial, path)
+
+
+def add_session_end_hook(path, defaults=None, **options):
+    """Add the sync hook to a settings file. Claude Code and Codex use the same hook format."""
     settings = {}
-    if os.path.exists(SETTINGS):
-        with open(SETTINGS, encoding="utf-8") as handle:
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
             settings = json.load(handle)
-        shutil.copy2(SETTINGS, SETTINGS + ".before-homelab-mem")
+    before = json.dumps(settings)
     groups = settings.setdefault("hooks", {}).setdefault("SessionEnd", [])
     if not any(h.get("command") == HOOK_COMMAND for g in groups for h in g.get("hooks", [])):
-        groups.append({"hooks": [{"type": "command", "command": HOOK_COMMAND}]})
-    if "cleanupPeriodDays" not in settings:
-        settings["cleanupPeriodDays"] = 365
-    partial = SETTINGS + ".partial"
-    with open(partial, "w", encoding="utf-8") as handle:
-        json.dump(settings, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    if os.path.exists(SETTINGS):
-        shutil.copymode(SETTINGS, partial)
-    os.replace(partial, os.path.realpath(SETTINGS))
-    print(f"Sessions now sync when they end. Session files are kept for {settings['cleanupPeriodDays']} days.")
+        groups.append({"hooks": [{"type": "command", "command": HOOK_COMMAND, **options}]})
+    for key, value in (defaults or {}).items():
+        settings.setdefault(key, value)
+    if json.dumps(settings) != before:
+        if os.path.exists(path):
+            shutil.copy2(path, path + ".before-homelab-mem")
+        replace_file(path, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+    return settings
+
+
+def add_rule(path):
+    """Add the memory rule to an AGENTS.md file, or refresh it, leaving the rest of the file alone."""
+    with open(os.path.join(SKILL_DIR, "agents-rule.md"), encoding="utf-8") as handle:
+        rule = f"{RULE_START}\n{handle.read().strip()}\n{RULE_END}"
+    text = ""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    start, end = text.find(RULE_START), text.find(RULE_END)
+    if start != -1 and end > start:
+        updated = text[:start] + rule + text[end + len(RULE_END):]
+    else:
+        updated = (text.rstrip() + "\n\n" if text.strip() else "") + rule + "\n"
+    if updated != text:
+        replace_file(path, updated)
+
+
+def link(target, path):
+    """Point path at target, so updating the skill updates it too. Files that are not ours are left alone."""
+    if os.path.realpath(path) == os.path.realpath(target):
+        return True
+    if os.path.exists(path):
+        print(f"  Skipped {path}: another file is already there.")
+        return False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.islink(path):
+        os.remove(path)  # A broken link, for example after the skill was moved.
+    os.symlink(target, path)
+    return True
+
+
+def setup_opencode():
+    if link(os.path.join(SKILL_DIR, "opencode-plugin.js"), os.path.join(OPENCODE_CONFIG, "plugins", "homelab-mem.js")):
+        print("OpenCode: sessions sync about 30 seconds after the assistant finishes.")
+    rules, claude_rules = os.path.join(OPENCODE_CONFIG, "AGENTS.md"), os.path.expanduser("~/.claude/CLAUDE.md")
+    if not os.path.exists(rules) and os.path.exists(claude_rules):
+        # OpenCode reads CLAUDE.md only while AGENTS.md does not exist, so creating one would hide the user's rules.
+        print(f"  Memory rule not added: OpenCode uses {claude_rules} here, and a new AGENTS.md would replace it.\n"
+              f"  Copy the text of {os.path.join(SKILL_DIR, 'agents-rule.md')} into that file instead.")
+        return
+    add_rule(rules)
+
+
+def setup_codex():
+    link(SKILL_DIR, os.path.expanduser("~/.agents/skills/homelab-mem"))
+    add_session_end_hook(os.path.join(CODEX_DIR, "hooks.json"), timeout=3)
+    add_rule(os.path.join(CODEX_DIR, "AGENTS.md"))
+    print("Codex: sessions sync when they end. Open Codex and run /hooks once to trust the new hook.")
+
+
+def cmd_setup(args):
+    settings = add_session_end_hook(SETTINGS, defaults={"cleanupPeriodDays": 365})
+    print(f"Claude Code: sessions sync when they end. Session files are kept for {settings['cleanupPeriodDays']} days.")
+    for name, folder, install in (("opencode", OPENCODE_CONFIG, setup_opencode), ("codex", CODEX_DIR, setup_codex)):
+        if shutil.which(name) or os.path.isdir(folder):
+            install()
+        else:
+            print(f"{name}: not found on this machine. Run setup again after installing it.")
 
 
 def cmd_save(args):
@@ -347,7 +507,7 @@ def cmd_search(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Shared Claude Code and OpenCode memory across machines.")
+    parser = argparse.ArgumentParser(description="Shared Claude Code, OpenCode and Codex memory across machines.")
     commands = parser.add_subparsers(dest="command")
     commands.add_parser("recent", help="show this project's latest memories").set_defaults(run=cmd_recent)
     search = commands.add_parser("search", help="search this project's memories")
@@ -366,11 +526,11 @@ def main():
     imp.add_argument("--machine", default=MACHINE, help="machine name to record")
     imp.add_argument("--dry-run", action="store_true")
     imp.set_defaults(run=cmd_import)
-    commands.add_parser("setup", help="sync automatically when a session ends").set_defaults(run=cmd_setup)
+    commands.add_parser("setup", help="turn on automatic sync in Claude Code, OpenCode and Codex").set_defaults(run=cmd_setup)
     args = parser.parse_args(sys.argv[1:] or ["recent"])
 
     if not SERVER or not TOKEN:
-        sys.exit("[homelab-mem] Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN, then restart Claude Code.")
+        sys.exit("[homelab-mem] Not configured: set CLAUDE_MEM_SERVER and CLAUDE_MEM_TOKEN, then restart your coding tool.")
     try:
         args.run(args)
     except urllib.error.HTTPError as error:
