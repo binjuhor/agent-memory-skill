@@ -77,14 +77,25 @@ touches the text between the `agent-memory` markers. The result of the last back
 
 ### 4. Send Existing History
 
+Automatic sync only covers recent sessions, so send the older ones once on each machine. One `sync` covers Claude Code,
+OpenCode v2 and Codex:
+
 ```bash
-python3 ~/.claude/skills/agent-memory/client.py check
+python3 ~/.claude/skills/agent-memory/client.py check   # list what is missing
 python3 ~/.claude/skills/agent-memory/client.py sync
-python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run   # only if you used claude-mem before
+```
+
+If you used [claude-mem](https://github.com/thedotmack/claude-mem), import its database (`~/.claude-mem/claude-mem.db`)
+after that. You can then uninstall the claude-mem plugin, because this skill replaces it:
+
+```bash
+python3 ~/.claude/skills/agent-memory/client.py import-claude-mem --dry-run
 python3 ~/.claude/skills/agent-memory/client.py import-claude-mem
 ```
 
-All of these are safe to run again: existing memories are recognized and not duplicated. Run `sync` before the import.
+`sync` is safe to run again. So is the import, **unless you have merged projects in the dashboard**: importing the same
+database after a merge adds its memories again under the old project name. It also brings back claude-mem memories you
+permanently deleted, but not those in the trash.
 
 ### 5. OpenCode
 
