@@ -217,3 +217,7 @@ to trust the new hook. For OpenCode, run `opencode service restart`. The server 
 ## Contact
 
 Binjuhor - [hi@binjuhor.com](mailto:hi@binjuhor.com)
+
+## License
+
+[MIT](LICENSE.md)
